@@ -156,5 +156,26 @@ def golden_loop(img_q_flat, q):
 
 
 
+# Quantization ----------------------------
+
+def quantize(p, xcal_q):
+    """Float params -> integer params + shift S1 (calibrated on xcal_q)."""
+    s_w1 = np.abs(p["w1"]).max() / 127.0
+    w1 = np.clip(np.rint(p["w1"] / s_w1), -127, 127).astype(np.int64)
+    b1 = np.rint(p["b1"] / (s_w1 * SX)).astype(np.int64)
+ 
+    acc = conv_acc(xcal_q, w1, b1)
+    pos = acc[acc > 0]
+    p999 = float(np.percentile(pos, 99.9)) if pos.size else 127.0
+    S1 = max(0, int(np.ceil(np.log2(max(p999, 1.0) / 127.0))))
+    s_a = s_w1 * SX * (2 ** S1)                    
+ 
+    s_w2 = np.abs(p["w2"]).max() / 127.0
+    w2 = np.clip(np.rint(p["w2"] / s_w2), -127, 127).astype(np.int64)
+    b2 = np.rint(p["b2"] / (s_w2 * s_a)).astype(np.int64)
+ 
+    q = {"w1": w1, "b1": b1, "w2": w2, "b2": b2, "S1": S1}
+    info = {"s_w1": s_w1, "s_w2": s_w2, "s_a": s_a, "p999": p999}
+    return q, info
 
 
