@@ -94,3 +94,67 @@ def train_float(xtr_q, ytr, xte_q, yte, epochs, seed):
     }
 
     return p
+
+
+#Integer Golden Model -- vectorised -----------------------------
+def conv_acc(imgs_q, w1, b1):
+    """imgs_q (N, 28, 28) int64 to accumulators (N, 4, 26, 26) int64 (before shift)"""
+    win = sliding_window_view(imgs_q, (K, K), axis=(1,2))
+    acc = np.einsum("nijkl,fkl->nfij", win, w1) + b1[None, :, None, None]
+    
+    return acc
+
+def golden_vec(imgs_q, q):
+    acc = conv_acc(imgs_q, q["w1"], q["b1"])
+    v = np.clip(acc >> q["S1"], 0, 127)
+
+    n = v.shape[0]
+    pool = v.reshape(n, NF, POOL_OUT, 2, POOL_OUT, 2).max(axis=(3, 5))
+    flat = pool.reshape(n, NFLAT)
+
+    logits = flat @ q["w2"].T + q["b2"][None, :]
+    pred = logits.argmax(axis=1)
+
+    return flat, logits, pred
+
+
+#Integer Golden Model - Slow loops that mirror the VHDL FSM exactly
+def golden_loop(img_q_flat, q):
+    """img_q_flat: list/array of 784 ints. Returns (pool[676], logits[10], pred)."""
+    w1, b1, w2, b2, S1 = q["w1"], q["b1"], q["w2"], q["b2"], q["S1"]
+    pool = [0] * NFLAT
+    for f in range(NF):
+        for py in range(POOL_OUT):
+            for px in range(POOL_OUT):
+                m = 0
+
+                for dy in range(2):
+                    for dx in range(2):
+                        acc = int(b1[f])
+                        for ky in range(K):
+                            for kx in range(K):
+                                r = 2 * py + dy + ky
+                                c = 2 * px + dx + kx
+                                acc += int(w1[f, ky, kx]) * int(img_q_flat[r * IMG + c])
+
+                        val = acc >> S1
+                        if val > 127:
+                            val = 127
+
+                        if val > m:
+                            m = val
+
+                pool[f * POOL_OUT * POOL_OUT + py * POOL_OUT + px] = m
+
+    logits = []
+    for c in range(NCLS):
+        if logits(c) > best:
+            best, best_i = logits[c], c
+
+    return pool, logits, best_i
+
+
+
+
+
+
