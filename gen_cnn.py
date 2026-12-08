@@ -23,8 +23,8 @@ def load_mnist(data_dir):
     """Returns uint8 images (N, 28, 28) and labels for train and test."""
     from torchvision import datasets #imported lazily so the rest can be tested without torch
 
-    tr = datasets.MNIST(data_dir, train=TRUE, download=TRUE)
-    te = datasets.MNIST(data_dir, train=FALSE, download=TRUE)
+    tr = datasets.MNIST(data_dir, train=True, download=True)
+    te = datasets.MNIST(data_dir, train=False, download=True)
 
     return (tr.data.numpy(), tr.targets.numpy(), te.data.numpy(), te.targets.numpy())
 
@@ -78,7 +78,7 @@ def train_float(xtr_q, ytr, xte_q, yte, epochs, seed):
         with torch.no_grad():
             acc = (model(Xte).argmax(1) == Yte).float().mean().item()
 
-        print(f" epoch {ep + 1.:2d}/{epochs} train loss {tot / n:.4f} float test acc {acc * 100:.2f}%")
+        print(f" epoch {ep + 1:2d}/{epochs} train loss {tot / n:.4f} float test acc {acc * 100:.2f}%")
 
 
     p = {
@@ -147,9 +147,14 @@ def golden_loop(img_q_flat, q):
                 pool[f * POOL_OUT * POOL_OUT + py * POOL_OUT + px] = m
 
     logits = []
+    best, best_i = None, 0
     for c in range(NCLS):
-        if logits(c) > best:
-            best, best_i = logits[c], c
+        acc = int(b2[c])
+        for i in range(NFLAT):
+            acc += int(w2[c, i]) * pool[i]
+        logits.append(acc)
+        if best is None or acc > best:
+            best, best_i = acc, c
 
     return pool, logits, best_i
 
@@ -309,7 +314,7 @@ def build(p, xtr_q, xte_q, yte, out_dir):
     return q
 
 
-#Main 
+#Main ------------------------------------
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--epochs", type=int, default=8)
@@ -320,7 +325,7 @@ def main():
  
     print("Loading MNIST ...")
     xtr, ytr, xte, yte = load_mnist(a.data_dir)
-    xtr_q, xte_q = to_q(xtr), to_q(xte)
+    xtr_q, xte_q = to_q8(xtr), to_q8(xte)
  
     print("Training float model ...")
     p = train_float(xtr_q, ytr, xte_q, yte, a.epochs, a.seed)
