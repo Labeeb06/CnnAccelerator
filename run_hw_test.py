@@ -22,6 +22,7 @@ Examples:
 """
 import argparse
 import csv
+import os
 import struct
 import sys
 import time
@@ -120,8 +121,13 @@ def send_image(port, img_q):
     """Send one image (784 values 0..127) as 784 raw bytes."""
     data = img_q.astype(np.uint8).reshape(-1).tobytes()
     assert len(data) == NPIX
-    port.write(data)
-    port.flush()
+    try:
+        port.write(data)
+        port.flush()
+    except OSError as exc:
+        if type(exc).__name__ == "SerialTimeoutException":
+            raise TimeoutError(f"write timeout: {exc}") from exc
+        raise
 
 
 def read_reply(port):
@@ -203,13 +209,13 @@ class FakeBoard:
 # ----------------------------------------------------------------------------
 # Test run and report
 # ----------------------------------------------------------------------------
-def precheck(port, images_q, golden_all, indices):
+def precheck(port, images_q, params):
     """Send one known image first so a wiring/port/baud/reset problem is obvious immediately."""
     if PRECHECK_INDEX >= len(images_q):
         return
     send_image(port, images_q[PRECHECK_INDEX])
     got = read_reply(port)
-    want = int(golden_all[PRECHECK_INDEX])
+    want = int(golden_predict(images_q[PRECHECK_INDEX:PRECHECK_INDEX + 1], params)[0])
     print(f"Pre-check on test image {PRECHECK_INDEX}: board says {got}, golden model says {want}")
     if got != want:
         sys.exit("Pre-check FAILED. Check: correct port, BTNR pressed before the run, pixel >> 1 "
@@ -241,7 +247,7 @@ def run_test(port, images_q, labels, golden, indices, do_resync):
     return results, time.time() - t_start
 
 
-def report(results, total_time, csv_path, params, images_q, indices):
+def report(results, total_time, csv_path, params, images_q, indices, dry_run=False):
     idxs = np.array([r[0] for r in results])
     labels = np.array([r[1] for r in results])
     gold = np.array([r[2] for r in results])
@@ -254,8 +260,9 @@ def report(results, total_time, csv_path, params, images_q, indices):
     print(f"hardware == golden model      : {agree.sum()}/{n}  ({agree.mean() * 100:.2f}%)")
     print(f"hardware accuracy vs labels   : {(hw == labels).mean() * 100:.2f}%")
     print(f"golden model accuracy         : {(gold == labels).mean() * 100:.2f}%")
+    link_note = "dry-run fake board" if dry_run else "limited by the 115200-baud serial link"
     print(f"time                          : {total_time:.1f} s  ({total_time / n * 1000:.1f} ms/image, "
-          "limited by the 115200-baud serial link)")
+          f"{link_note})")
 
     bad = np.where(~agree)[0]
     if bad.size:
@@ -303,9 +310,11 @@ def main():
                     help="dry-run only: make the fake board answer wrongly on its K-th image")
     ap.add_argument("--n", type=int, default=100, help="number of images (default 100)")
     ap.add_argument("--start", type=int, default=0, help="first test-image index (default 0)")
-    ap.add_argument("--images-path", default="t10k-images-idx3-ubyte")
-    ap.add_argument("--labels-path", default="t10k-labels-idx1-ubyte")
-    ap.add_argument("--params", default="quantized_params.npz")
+    ap.add_argument("--images-path",
+                    default=os.path.join("data", "MNIST", "raw", "t10k-images-idx3-ubyte"))
+    ap.add_argument("--labels-path",
+                    default=os.path.join("data", "MNIST", "raw", "t10k-labels-idx1-ubyte"))
+    ap.add_argument("--params", default=os.path.join("export", "quantized_params.npz"))
     ap.add_argument("--baud", type=int, default=115200)
     ap.add_argument("--timeout", type=float, default=2.0, help="seconds to wait for each reply")
     ap.add_argument("--csv", default="hw_results.csv", help="per-image results file ('' to disable)")
@@ -324,15 +333,12 @@ def main():
     images = load_idx(a.images_path)
     labels = load_idx(a.labels_path)
     params = load_params(a.params)
-    if a.start < 0 or a.start + a.n > len(images):
-        sys.exit(f"--start/--n out of range (test set has {len(images)} images)")
+    if a.n <= 0 or a.start < 0 or a.start + a.n > len(images):
+        sys.exit(f"--start/--n out of range (n must be >= 1; test set has {len(images)} images)")
     images_q = to_q(images)
     indices = np.arange(a.start, a.start + a.n)
 
     print("Computing golden predictions ...")
-    golden_all = golden_predict(images_q, params) if not a.no_precheck else None
-    if golden_all is None:
-        golden_all = golden_predict(images_q[: max(PRECHECK_INDEX + 1, 1)], params)
     golden = golden_predict(images_q[indices], params)
 
     if a.dry_run:
@@ -345,7 +351,7 @@ def main():
 
     try:
         if not a.no_precheck:
-            precheck(port, images_q, golden_all, indices)
+            precheck(port, images_q, params)
         # The pre-check consumed one image on the board; the byte counter is back at 0 afterwards,
         # so the real run starts clean.
         print(f"Running {a.n} images (indices {a.start}..{a.start + a.n - 1}) ...")
@@ -353,7 +359,7 @@ def main():
     finally:
         port.close()
 
-    n_bad = report(results, total, a.csv or None, params, images_q, indices)
+    n_bad = report(results, total, a.csv or None, params, images_q, indices, dry_run=a.dry_run)
     return 1 if n_bad else 0
 
 
